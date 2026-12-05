@@ -18,6 +18,9 @@ export enum ConnectionStatus {
 
 @Entity('connections')
 @Unique(['userAId', 'userBId'])
+// One row per unordered pair. An expression index TypeORM cannot describe: it is created by
+// migration UniqueFriendshipPair, and this line stops synchronize from dropping it.
+@Index('uq_connections_unordered_pair', { synchronize: false })
 export class Connection {
   @PrimaryGeneratedColumn('uuid')
   id: string;

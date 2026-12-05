@@ -60,6 +60,12 @@ export class ProfileViewsService {
              WHERE c.status = 'active'
                AND ((c.user_a_id = v.viewer_id AND c.user_b_id = v.owner_id)
                  OR (c.user_a_id = v.owner_id AND c.user_b_id = v.viewer_id)))
+          -- fail closed, like isConnected(): no row of the pair may disagree
+          AND NOT EXISTS (
+            SELECT 1 FROM connections x
+             WHERE x.status IS DISTINCT FROM 'active'
+               AND ((x.user_a_id = v.viewer_id AND x.user_b_id = v.owner_id)
+                 OR (x.user_a_id = v.owner_id AND x.user_b_id = v.viewer_id)))
         ORDER BY v.viewed_at DESC
         LIMIT 3`,
       [ownerId, since],

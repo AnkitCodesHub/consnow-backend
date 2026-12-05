@@ -8,13 +8,14 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, MoreThan, Repository } from 'typeorm';
+import { In, MoreThan, QueryFailedError, Repository } from 'typeorm';
 import { Connection, ConnectionStatus } from '../entities/connection.entity';
 import { User } from '../entities/user.entity';
 import {
   ConnectionRequest,
   ConnectionRequestStatus,
 } from '../entities/connection-request.entity';
+import { isConnected, pairLockKey, pairWhere } from './pair';
 
 /** How long a Connect request stays open. */
 export const REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
@@ -49,6 +50,18 @@ export interface ConnectionEvent {
   requestId?: string;
 }
 
+/** Repositories bound to the transaction that holds a pair's lock. */
+interface PairTx {
+  connections: Repository<Connection>;
+  users: Repository<User>;
+  requests: Repository<ConnectionRequest>;
+  /** Sent only after the transaction has committed. */
+  events: ConnectionEvent[];
+}
+
+const isUniqueViolation = (e: unknown) =>
+  e instanceof QueryFailedError && (e.driverError as { code?: string })?.code === '23505';
+
 @Injectable()
 export class ConnectionsService {
   private readonly logger = new Logger(ConnectionsService.name);
@@ -78,6 +91,29 @@ export class ConnectionsService {
     }
   }
 
+  // ── Per-pair locking ────────────────────────────────────────────────────
+
+  /**
+   * Runs `work` in a transaction holding a lock on this pair of users, so every change
+   * to one friendship (connect, accept, disconnect, undo...) happens one at a time,
+   * across all server instances. Re-read state inside; never nest two of these.
+   * Use only the repositories passed in: a second pool connection could deadlock.
+   */
+  private async withPairLock<T>(a: string, b: string, work: (tx: PairTx) => Promise<T>): Promise<T> {
+    const events: ConnectionEvent[] = [];
+    const result = await this.connectionRepository.manager.transaction('READ COMMITTED', async (m) => {
+      await m.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [pairLockKey(a, b)]);
+      return work({
+        connections: m.getRepository(Connection),
+        users: m.getRepository(User),
+        requests: m.getRepository(ConnectionRequest),
+        events,
+      });
+    });
+    this.emit(...events);
+    return result;
+  }
+
   // ── Connect by code (first time) ────────────────────────────────────────
 
   async createConnection(currentUserId: string, connectionCode: string) {
@@ -93,39 +129,49 @@ export class ConnectionsService {
       throw new BadRequestException('Cannot connect to yourself');
     }
 
-    const existing = await this.findPair(currentUserId, targetUser.id);
+    const connect = () =>
+      this.withPairLock(currentUserId, targetUser.id, (tx) => this.connectByCode(tx, currentUserId, targetUser.id));
+    try {
+      return await connect();
+    } catch (e) {
+      // Something that doesn't take the lock (e.g. an older server during a deploy)
+      // inserted this pair first. The unique index stopped us; use its row.
+      if (!isUniqueViolation(e)) throw e;
+      return connect();
+    }
+  }
 
-    if (existing) {
-      if (existing.status === ConnectionStatus.ACTIVE) {
+  private async connectByCode(tx: PairTx, currentUserId: string, targetId: string) {
+    const rows = await this.findPairRows(tx, currentUserId, targetId);
+
+    if (rows.length > 0) {
+      if (isConnected(rows)) {
         // Idempotent: return existing active connection without error
-        return this.formatConnection(existing, currentUserId);
+        return this.formatConnection(rows[0], currentUserId);
       }
-      if (existing.status === ConnectionStatus.REVOKED) {
+      if (rows.some((r) => r.status === ConnectionStatus.REVOKED)) {
         // They were connected and one side disconnected. Re-entering the code must NOT
         // silently reconnect (that would skip the other person's consent), so it sends
         // a normal Connect request instead. Mutual requests still connect instantly.
-        const result = await this.requestConnect(currentUserId, targetUser.id);
-        const fresh = (await this.findPair(currentUserId, targetUser.id))!;
+        const result = await this.connectRequest(tx, currentUserId, targetId);
+        const [fresh] = await this.findPairRows(tx, currentUserId, targetId);
         return { ...this.formatConnection(fresh, currentUserId), ...result };
       }
       throw new ConflictException('Connection already exists');
     }
 
-    const connection = this.connectionRepository.create({
-      userAId: currentUserId,
-      userBId: targetUser.id,
-      status: ConnectionStatus.ACTIVE,
-    });
-
-    const saved = await this.connectionRepository.save(connection);
+    await tx.connections.save(
+      tx.connections.create({
+        userAId: currentUserId,
+        userBId: targetId,
+        status: ConnectionStatus.ACTIVE,
+      }),
+    );
     // Reload with relations
-    const loaded = await this.connectionRepository.findOne({
-      where: { id: saved.id },
-      relations: ['userA', 'userB'],
-    });
-    const me = loaded!.userAId === currentUserId ? loaded!.userA : loaded!.userB;
-    this.emit({ userId: targetUser.id, peerId: currentUserId, type: 'connected', peerName: me?.name });
-    return this.formatConnection(loaded!, currentUserId);
+    const [loaded] = await this.findPairRows(tx, currentUserId, targetId);
+    const me = loaded.userAId === currentUserId ? loaded.userA : loaded.userB;
+    tx.events.push({ userId: targetId, peerId: currentUserId, type: 'connected', peerName: me?.name });
+    return this.formatConnection(loaded, currentUserId);
   }
 
   // ── Friends list ────────────────────────────────────────────────────────
@@ -135,16 +181,21 @@ export class ConnectionsService {
    * that don't know about disconnected rows yet.
    */
   async getConnections(currentUserId: string, includeDisconnected = false) {
-    const statuses = includeDisconnected
-      ? [ConnectionStatus.ACTIVE, ConnectionStatus.REVOKED]
-      : [ConnectionStatus.ACTIVE];
-    const connections = await this.connectionRepository.find({
-      where: [
-        { userAId: currentUserId, status: In(statuses) },
-        { userBId: currentUserId, status: In(statuses) },
-      ],
+    const rows = await this.connectionRepository.find({
+      where: [{ userAId: currentUserId }, { userBId: currentUserId }],
       relations: ['userA', 'userB'],
       order: { createdAt: 'ASC' },
+    });
+    // One entry per friend, judged by the same consent rule as hasActiveConnection().
+    const byPeer = new Map<string, Connection[]>();
+    for (const c of rows) {
+      const peerId = c.userAId === currentUserId ? c.userBId : c.userAId;
+      byPeer.set(peerId, [...(byPeer.get(peerId) ?? []), c]);
+    }
+    const connections = [...byPeer.values()].flatMap((pair) => {
+      if (isConnected(pair)) return [pair[0]];
+      const revoked = pair.find((c) => c.status === ConnectionStatus.REVOKED);
+      return includeDisconnected && revoked ? [revoked] : [];
     });
 
     if (!includeDisconnected) {
@@ -207,45 +258,61 @@ export class ConnectionsService {
   // ── Disconnect + Undo ───────────────────────────────────────────────────
 
   async disconnect(currentUserId: string, peerId: string) {
-    const conn = await this.requirePair(currentUserId, peerId);
-    if (conn.status === ConnectionStatus.REVOKED) {
-      return { state: 'disconnected' as PeerState, undoUntil: null };
-    }
-    const now = new Date();
-    conn.status = ConnectionStatus.REVOKED;
-    conn.disconnectedBy = currentUserId;
-    conn.disconnectedAt = now;
-    await this.connectionRepository.save(conn);
-    await this.closePendingBetween(currentUserId, peerId, ConnectionRequestStatus.CANCELLED);
+    return this.withPairLock(currentUserId, peerId, async (tx) => {
+      const rows = await this.requirePairRows(tx, currentUserId, peerId);
+      if (rows.every((r) => r.status === ConnectionStatus.REVOKED)) {
+        // Already disconnected. If the OTHER side now disconnects too, the first
+        // person's Undo must not be able to bring the friendship back.
+        if (rows.some((r) => r.disconnectedBy && r.disconnectedBy !== currentUserId)) {
+          await this.voidUndo(tx, rows);
+        }
+        return { state: 'disconnected' as PeerState, undoUntil: null };
+      }
+      // Only a fully connected pair can be undone back to connected.
+      const undoable = isConnected(rows);
+      const now = new Date();
+      for (const r of rows) {
+        r.status = ConnectionStatus.REVOKED;
+        r.disconnectedBy = undoable ? currentUserId : null;
+        r.disconnectedAt = now;
+      }
+      await tx.connections.save(rows);
+      await this.closePendingBetween(tx, currentUserId, peerId, ConnectionRequestStatus.CANCELLED);
 
-    // Silent for the other person (no push), but both screens update live.
-    this.emit(
-      { userId: peerId, peerId: currentUserId, type: 'disconnected' },
-      { userId: currentUserId, peerId, type: 'disconnected' },
-    );
-    return {
-      state: 'disconnected' as PeerState,
-      undoUntil: new Date(now.getTime() + UNDO_WINDOW_MS).toISOString(),
-    };
+      // Silent for the other person (no push), but both screens update live.
+      tx.events.push(
+        { userId: peerId, peerId: currentUserId, type: 'disconnected' },
+        { userId: currentUserId, peerId, type: 'disconnected' },
+      );
+      return {
+        state: 'disconnected' as PeerState,
+        undoUntil: undoable ? new Date(now.getTime() + UNDO_WINDOW_MS).toISOString() : null,
+      };
+    });
   }
 
   async undoDisconnect(currentUserId: string, peerId: string) {
-    const conn = await this.requirePair(currentUserId, peerId);
-    if (conn.status === ConnectionStatus.ACTIVE) return { state: 'connected' as PeerState };
-    const withinWindow =
-      conn.disconnectedBy === currentUserId &&
-      conn.disconnectedAt != null &&
-      Date.now() - conn.disconnectedAt.getTime() <= UNDO_WINDOW_MS;
-    if (!withinWindow) {
-      throw new ConflictException('Undo is no longer available. Send a Connect request instead.');
-    }
-    await this.activate(conn);
-    await this.closePendingBetween(currentUserId, peerId, ConnectionRequestStatus.CANCELLED);
-    this.emit(
-      { userId: peerId, peerId: currentUserId, type: 'connected' },
-      { userId: currentUserId, peerId, type: 'connected' },
-    );
-    return { state: 'connected' as PeerState };
+    return this.withPairLock(currentUserId, peerId, async (tx) => {
+      const rows = await this.requirePairRows(tx, currentUserId, peerId);
+      if (isConnected(rows)) return { state: 'connected' as PeerState };
+      const withinWindow = rows.every(
+        (r) =>
+          r.status === ConnectionStatus.REVOKED &&
+          r.disconnectedBy === currentUserId &&
+          r.disconnectedAt != null &&
+          Date.now() - r.disconnectedAt.getTime() <= UNDO_WINDOW_MS,
+      );
+      if (!withinWindow) {
+        throw new ConflictException('Undo is no longer available. Send a Connect request instead.');
+      }
+      await this.activate(tx, rows);
+      await this.closePendingBetween(tx, currentUserId, peerId, ConnectionRequestStatus.CANCELLED);
+      tx.events.push(
+        { userId: peerId, peerId: currentUserId, type: 'connected' },
+        { userId: currentUserId, peerId, type: 'connected' },
+      );
+      return { state: 'connected' as PeerState };
+    });
   }
 
   // ── Requests ────────────────────────────────────────────────────────────
@@ -253,16 +320,20 @@ export class ConnectionsService {
   /** Tap "Connect" on a disconnected friend. */
   async requestConnect(currentUserId: string, peerId: string) {
     if (currentUserId === peerId) throw new BadRequestException('Cannot connect to yourself');
-    const conn = await this.findPair(currentUserId, peerId);
-    if (!conn) {
+    return this.withPairLock(currentUserId, peerId, (tx) => this.connectRequest(tx, currentUserId, peerId));
+  }
+
+  private async connectRequest(tx: PairTx, currentUserId: string, peerId: string) {
+    const rows = await this.findPairRows(tx, currentUserId, peerId);
+    if (rows.length === 0) {
       throw new NotFoundException('You were never connected with this user. Use their code instead.');
     }
-    if (conn.status === ConnectionStatus.ACTIVE) return { state: 'connected' as PeerState };
+    if (isConnected(rows)) return { state: 'connected' as PeerState };
 
     const now = new Date();
 
     // Both tapped Connect: that is mutual consent, connect right away.
-    const incoming = await this.requestRepository.findOne({
+    const incoming = await tx.requests.findOne({
       where: {
         fromUserId: peerId,
         toUserId: currentUserId,
@@ -271,11 +342,11 @@ export class ConnectionsService {
       },
     });
     if (incoming) {
-      await this.acceptRequest(currentUserId, incoming.id);
+      await this.accept(tx, currentUserId, incoming);
       return { state: 'connected' as PeerState };
     }
 
-    const outgoing = await this.requestRepository.findOne({
+    const outgoing = await tx.requests.findOne({
       where: {
         fromUserId: currentUserId,
         toUserId: peerId,
@@ -291,7 +362,7 @@ export class ConnectionsService {
       };
     }
 
-    const declined = await this.requestRepository.findOne({
+    const declined = await tx.requests.findOne({
       where: {
         fromUserId: currentUserId,
         toUserId: peerId,
@@ -312,16 +383,16 @@ export class ConnectionsService {
       );
     }
 
-    const request = await this.requestRepository.save(
-      this.requestRepository.create({
+    const request = await tx.requests.save(
+      tx.requests.create({
         fromUserId: currentUserId,
         toUserId: peerId,
         status: ConnectionRequestStatus.PENDING,
         expiresAt: new Date(now.getTime() + REQUEST_TTL_MS),
       }),
     );
-    const me = await this.userRepository.findOne({ where: { id: currentUserId } });
-    this.emit(
+    const me = await tx.users.findOne({ where: { id: currentUserId } });
+    tx.events.push(
       { userId: peerId, peerId: currentUserId, type: 'request_received', requestId: request.id, peerName: me?.name },
       { userId: currentUserId, peerId, type: 'request_sent', requestId: request.id },
     );
@@ -356,108 +427,132 @@ export class ConnectionsService {
   }
 
   async acceptRequest(currentUserId: string, requestId: string) {
-    const request = await this.requirePendingRequest({ id: requestId, toUserId: currentUserId });
-    const conn = await this.requirePair(currentUserId, request.fromUserId);
-    await this.activate(conn);
+    const where = { id: requestId, toUserId: currentUserId };
+    // Read once to learn the pair, then again under its lock.
+    const found = await this.requestRepository.findOne({ where });
+    if (!found) throw new NotFoundException('Request not found');
+    return this.withPairLock(currentUserId, found.fromUserId, async (tx) => {
+      const request = await tx.requests.findOne({ where });
+      if (!request) throw new NotFoundException('Request not found');
+      // A repeat of an accept that already went through (double tap, both sides at once)
+      // succeeds quietly for as long as the two are still connected.
+      const alreadyDone =
+        request.status === ConnectionRequestStatus.ACCEPTED &&
+        isConnected(await this.findPairRows(tx, currentUserId, request.fromUserId));
+      if (!alreadyDone) {
+        if (request.status !== ConnectionRequestStatus.PENDING || request.expiresAt.getTime() <= Date.now()) {
+          throw new HttpException('This request has expired or was already answered', HttpStatus.GONE);
+        }
+        await this.accept(tx, currentUserId, request);
+      }
+      const [fresh] = await this.findPairRows(tx, currentUserId, request.fromUserId);
+      return { ...this.formatConnection(fresh, currentUserId), state: 'connected' as PeerState };
+    });
+  }
+
+  /** Applies a pending, unexpired request addressed to me. Caller holds the pair lock. */
+  private async accept(tx: PairTx, currentUserId: string, request: ConnectionRequest) {
+    const rows = await this.requirePairRows(tx, currentUserId, request.fromUserId);
+    await this.activate(tx, rows);
     request.status = ConnectionRequestStatus.ACCEPTED;
     request.respondedAt = new Date();
-    await this.requestRepository.save(request);
+    await tx.requests.save(request);
     // An opposite request (I had also asked) is now settled too
-    await this.closePendingBetween(currentUserId, request.fromUserId, ConnectionRequestStatus.ACCEPTED);
+    await this.closePendingBetween(tx, currentUserId, request.fromUserId, ConnectionRequestStatus.ACCEPTED);
 
-    const me = await this.userRepository.findOne({ where: { id: currentUserId } });
-    this.emit(
-      { userId: request.fromUserId, peerId: currentUserId, type: 'request_accepted', peerName: me?.name, requestId },
-      { userId: currentUserId, peerId: request.fromUserId, type: 'connected', requestId },
+    const me = await tx.users.findOne({ where: { id: currentUserId } });
+    tx.events.push(
+      { userId: request.fromUserId, peerId: currentUserId, type: 'request_accepted', peerName: me?.name, requestId: request.id },
+      { userId: currentUserId, peerId: request.fromUserId, type: 'connected', requestId: request.id },
     );
-    const fresh = (await this.findPair(currentUserId, request.fromUserId))!;
-    return { ...this.formatConnection(fresh, currentUserId), state: 'connected' as PeerState };
   }
 
   async declineRequest(currentUserId: string, requestId: string) {
-    const request = await this.requestRepository.findOne({
-      where: { id: requestId, toUserId: currentUserId },
+    const where = { id: requestId, toUserId: currentUserId };
+    const found = await this.requestRepository.findOne({ where });
+    if (!found) throw new NotFoundException('Request not found');
+    return this.withPairLock(currentUserId, found.fromUserId, async (tx) => {
+      const request = await tx.requests.findOne({ where });
+      if (!request || request.status !== ConnectionRequestStatus.PENDING) return { success: true };
+      request.status = ConnectionRequestStatus.DECLINED;
+      request.respondedAt = new Date();
+      await tx.requests.save(request);
+      // If the person who disconnected asked again and I said no, their Undo is over.
+      const rows = await this.findPairRows(tx, currentUserId, request.fromUserId);
+      if (rows.some((r) => r.disconnectedBy === request.fromUserId)) await this.voidUndo(tx, rows);
+      tx.events.push(
+        { userId: request.fromUserId, peerId: currentUserId, type: 'request_declined', requestId },
+        { userId: currentUserId, peerId: request.fromUserId, type: 'request_declined', requestId },
+      );
+      return { success: true };
     });
-    if (!request) throw new NotFoundException('Request not found');
-    if (request.status !== ConnectionRequestStatus.PENDING) return { success: true };
-    request.status = ConnectionRequestStatus.DECLINED;
-    request.respondedAt = new Date();
-    await this.requestRepository.save(request);
-    this.emit(
-      { userId: request.fromUserId, peerId: currentUserId, type: 'request_declined', requestId },
-      { userId: currentUserId, peerId: request.fromUserId, type: 'request_declined', requestId },
-    );
-    return { success: true };
   }
 
   async cancelRequest(currentUserId: string, requestId: string) {
-    const request = await this.requestRepository.findOne({
-      where: { id: requestId, fromUserId: currentUserId },
+    const where = { id: requestId, fromUserId: currentUserId };
+    const found = await this.requestRepository.findOne({ where });
+    if (!found) throw new NotFoundException('Request not found');
+    return this.withPairLock(currentUserId, found.toUserId, async (tx) => {
+      const request = await tx.requests.findOne({ where });
+      if (!request || request.status !== ConnectionRequestStatus.PENDING) return { success: true };
+      request.status = ConnectionRequestStatus.CANCELLED;
+      request.respondedAt = new Date();
+      await tx.requests.save(request);
+      tx.events.push(
+        { userId: request.toUserId, peerId: currentUserId, type: 'request_cancelled', requestId },
+        { userId: currentUserId, peerId: request.toUserId, type: 'request_cancelled', requestId },
+      );
+      return { success: true };
     });
-    if (!request) throw new NotFoundException('Request not found');
-    if (request.status !== ConnectionRequestStatus.PENDING) return { success: true };
-    request.status = ConnectionRequestStatus.CANCELLED;
-    request.respondedAt = new Date();
-    await this.requestRepository.save(request);
-    this.emit(
-      { userId: request.toUserId, peerId: currentUserId, type: 'request_cancelled', requestId },
-      { userId: currentUserId, peerId: request.toUserId, type: 'request_cancelled', requestId },
-    );
-    return { success: true };
   }
 
   // ── Consent check used by steps / activity / profile views ──────────────
 
   async hasActiveConnection(userIdA: string, userIdB: string): Promise<boolean> {
-    const count = await this.connectionRepository
-      .createQueryBuilder('c')
-      .where(
-        '((c.user_a_id = :a AND c.user_b_id = :b) OR (c.user_a_id = :b AND c.user_b_id = :a))',
-        { a: userIdA, b: userIdB },
-      )
-      .andWhere('c.status = :status', { status: ConnectionStatus.ACTIVE })
-      .getCount();
-
-    return count > 0;
+    if (!userIdA || !userIdB || userIdA === userIdB) return false;
+    const rows = await this.connectionRepository.find({
+      where: pairWhere(userIdA, userIdB),
+      select: { id: true, status: true },
+      loadEagerRelations: false,
+    });
+    return isConnected(rows);
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────
 
-  private findPair(a: string, b: string) {
-    return this.connectionRepository.findOne({
-      where: [
-        { userAId: a, userBId: b },
-        { userAId: b, userBId: a },
-      ],
+  /** The pair's friendship, oldest first. The unique index means at most one row. */
+  private findPairRows(tx: PairTx, a: string, b: string) {
+    return tx.connections.find({
+      where: pairWhere(a, b),
       relations: ['userA', 'userB'],
+      order: { createdAt: 'ASC' },
     });
   }
 
-  private async requirePair(a: string, b: string) {
-    const conn = await this.findPair(a, b);
-    if (!conn) throw new NotFoundException('Connection not found');
-    return conn;
+  private async requirePairRows(tx: PairTx, a: string, b: string) {
+    const rows = await this.findPairRows(tx, a, b);
+    if (rows.length === 0) throw new NotFoundException('Connection not found');
+    return rows;
   }
 
-  private async requirePendingRequest(where: FindOptionsWhere<ConnectionRequest>) {
-    const request = await this.requestRepository.findOne({ where });
-    if (!request) throw new NotFoundException('Request not found');
-    if (request.status !== ConnectionRequestStatus.PENDING || request.expiresAt.getTime() <= Date.now()) {
-      throw new HttpException('This request has expired or was already answered', HttpStatus.GONE);
+  private async activate(tx: PairTx, rows: Connection[]) {
+    for (const r of rows) {
+      r.status = ConnectionStatus.ACTIVE;
+      r.disconnectedBy = null;
+      r.disconnectedAt = null;
     }
-    return request;
+    await tx.connections.save(rows);
   }
 
-  private async activate(conn: Connection) {
-    conn.status = ConnectionStatus.ACTIVE;
-    conn.disconnectedBy = null;
-    conn.disconnectedAt = null;
-    await this.connectionRepository.save(conn);
+  /** Nobody may Undo any more; reconnecting now needs a Connect request. */
+  private async voidUndo(tx: PairTx, rows: Connection[]) {
+    for (const r of rows) r.disconnectedBy = null;
+    await tx.connections.save(rows);
   }
 
   /** Close every still-pending request between two users (either direction). */
-  private async closePendingBetween(a: string, b: string, status: ConnectionRequestStatus) {
-    const open = await this.requestRepository.find({
+  private async closePendingBetween(tx: PairTx, a: string, b: string, status: ConnectionRequestStatus) {
+    const open = await tx.requests.find({
       where: [
         { fromUserId: a, toUserId: b, status: ConnectionRequestStatus.PENDING },
         { fromUserId: b, toUserId: a, status: ConnectionRequestStatus.PENDING },
@@ -469,7 +564,7 @@ export class ConnectionsService {
       r.status = status;
       r.respondedAt = now;
     }
-    await this.requestRepository.save(open);
+    await tx.requests.save(open);
   }
 
   private formatConnection(connection: Connection, currentUserId: string) {

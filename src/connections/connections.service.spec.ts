@@ -9,8 +9,9 @@ import {
   REQUEST_TTL_MS,
   UNDO_WINDOW_MS,
 } from './connections.service';
-import { ConnectionStatus } from '../entities/connection.entity';
-import { ConnectionRequestStatus } from '../entities/connection-request.entity';
+import { Connection, ConnectionStatus } from '../entities/connection.entity';
+import { ConnectionRequest, ConnectionRequestStatus } from '../entities/connection-request.entity';
+import { User } from '../entities/user.entity';
 
 /** Tiny in-memory stand-in for a TypeORM repository (supports In / MoreThan). */
 function fakeRepo<T extends { id?: string }>(rows: T[] = []) {
@@ -68,6 +69,11 @@ function setup(status = ConnectionStatus.ACTIVE) {
   const connections = fakeRepo<any>([conn]);
   const users = fakeRepo<any>([alice, bob]);
   const requests = fakeRepo<any>([]);
+  // Services change a friendship inside a transaction; here it runs straight on the fakes.
+  // (Locking and constraints are tested against real PostgreSQL in friendship.postgres.spec.ts.)
+  const repos = new Map<unknown, unknown>([[Connection, connections], [User, users], [ConnectionRequest, requests]]);
+  const manager = { query: async () => [], getRepository: (entity: unknown) => repos.get(entity) };
+  (connections as any).manager = { transaction: async (_level: string, work: any) => work(manager) };
   const svc = new ConnectionsService(connections as any, users as any, requests as any);
   const events: ConnectionEvent[] = [];
   svc.onEvent((e) => { events.push(e); });

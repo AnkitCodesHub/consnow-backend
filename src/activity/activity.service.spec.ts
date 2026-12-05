@@ -15,8 +15,7 @@ function makeService(opts: { record?: any; connectionCount?: number } = {}) {
     update: async () => ({}),
   };
   const connectionRepo: any = {
-    count: async () => opts.connectionCount ?? 0,
-    find: async () => [],
+    find: async () => Array.from({ length: opts.connectionCount ?? 0 }, () => ({ status: 'active' })),
   };
   const userRepo: any = { count: async () => 1, findOne: async () => null };
   const service = new ActivityService(lastUnlockRepo, connectionRepo, userRepo);

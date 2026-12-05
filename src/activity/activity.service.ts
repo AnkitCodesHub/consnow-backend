@@ -2,8 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { LastUnlock } from '../entities/last-unlock.entity';
-import { Connection, ConnectionStatus } from '../entities/connection.entity';
+import { Connection } from '../entities/connection.entity';
 import { User } from '../entities/user.entity';
+import { isConnected, pairWhere } from '../connections/pair';
 /**
  * ActivityService — handles all lock/unlock state and online presence logic.
  *
@@ -113,24 +114,27 @@ async recordLock(userId: string, occurredAt?: number) {
    * Used to find who to notify via WebSocket on lock/unlock events.
    */
   async getPeerIds(userId: string): Promise<string[]> {
-    const connections = await this.connectionRepo.find({
-      where: [
-        { userAId: userId, status: ConnectionStatus.ACTIVE },
-        { userBId: userId, status: ConnectionStatus.ACTIVE },
-      ],
+    const rows = await this.connectionRepo.find({
+      where: [{ userAId: userId }, { userBId: userId }],
+      select: { id: true, userAId: true, userBId: true, status: true },
+      loadEagerRelations: false,
     });
-    return connections.map(c => (c.userAId === userId ? c.userBId : c.userAId));
+    const byPeer = new Map<string, typeof rows>();
+    for (const c of rows) {
+      const peerId = c.userAId === userId ? c.userBId : c.userAId;
+      byPeer.set(peerId, [...(byPeer.get(peerId) ?? []), c]);
+    }
+    return [...byPeer].filter(([, pair]) => isConnected(pair)).map(([peerId]) => peerId);
   }
   /** True only if the two users have an ACTIVE connection (either direction). */
   async areConnected(callerId: string, targetId: string): Promise<boolean> {
     if (!callerId || !targetId || callerId === targetId) return false;
-    const count = await this.connectionRepo.count({
-      where: [
-        { userAId: callerId, userBId: targetId, status: ConnectionStatus.ACTIVE },
-        { userAId: targetId, userBId: callerId, status: ConnectionStatus.ACTIVE },
-      ],
+    const rows = await this.connectionRepo.find({
+      where: pairWhere(callerId, targetId),
+      select: { id: true, status: true },
+      loadEagerRelations: false,
     });
-    return count > 0;
+    return isConnected(rows);
   }
 
   async userExists(userId: string): Promise<boolean> {
