@@ -175,7 +175,7 @@ describe('baseline migration (real PostgreSQL)', { skip }, () => {
       await db.ds.query(
         `INSERT INTO users (id, name, email, password_hash, connection_code) VALUES (gen_random_uuid(), 'Real', 'real@example.test', 'x', 'ABCD1234')`,
       );
-      const baseline = new (require('./1762000000000-BaselineSchema').BaselineSchema1762000000000)();
+      const baseline = new (require('../migrations/1762000000000-BaselineSchema').BaselineSchema1762000000000)();
       const q = db.ds.createQueryRunner();
       try { await baseline.down(q); } finally { await q.release(); }
       const t = await tables(db.ds);
