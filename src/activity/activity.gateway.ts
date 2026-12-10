@@ -1,16 +1,12 @@
 import {
-  ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit,
-  SubscribeMessage, WebSocketGateway, WebSocketServer,
+  OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, WebSocketGateway, WebSocketServer,
 } from '@nestjs/websockets';
 import { Logger, OnModuleDestroy } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { StepsService } from '../steps/steps.service';
 import { ActivityService } from './activity.service';
 import { ConnectionsService } from '../connections/connections.service';
-import { ActivityState, LiveActivityDto, LiveStepsDto } from './dto/realtime.dto';
 import type { ActivityChange } from '../steps/steps.service';
 
 @WebSocketGateway({ cors: { origin: '*' } })
@@ -123,7 +119,7 @@ export class ActivityGateway //edited on 22/10/2026
     }
   }
 
-  afterInit(server: Server) {
+  afterInit() {
     this.logger.debug('WebSocket gateway initialized');
   }
 

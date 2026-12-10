@@ -10,8 +10,9 @@ import 'reflect-metadata';
 import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, MigrationInterface } from 'typeorm';
 import { databaseOptions } from '../database.config';
+import { BaselineSchema1762000000000 } from '../migrations/1762000000000-BaselineSchema';
 
 // pg ships with the app (TypeORM driver) but has no type declarations installed.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -175,7 +176,7 @@ describe('baseline migration (real PostgreSQL)', { skip }, () => {
       await db.ds.query(
         `INSERT INTO users (id, name, email, password_hash, connection_code) VALUES (gen_random_uuid(), 'Real', 'real@example.test', 'x', 'ABCD1234')`,
       );
-      const baseline = new (require('../migrations/1762000000000-BaselineSchema').BaselineSchema1762000000000)();
+      const baseline: MigrationInterface = new BaselineSchema1762000000000();
       const q = db.ds.createQueryRunner();
       try { await baseline.down(q); } finally { await q.release(); }
       const t = await tables(db.ds);

@@ -10,7 +10,7 @@ import {
   UNDO_WINDOW_MS,
 } from './connections.service';
 import { Connection, ConnectionStatus } from '../entities/connection.entity';
-import { ConnectionRequest, ConnectionRequestStatus } from '../entities/connection-request.entity';
+import { ConnectionRequest } from '../entities/connection-request.entity';
 import { User } from '../entities/user.entity';
 
 /** Tiny in-memory stand-in for a TypeORM repository (supports In / MoreThan). */

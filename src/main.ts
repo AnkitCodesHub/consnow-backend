@@ -32,4 +32,4 @@ async function bootstrap() {const app = await NestFactory.create<NestExpressAppl
   await app.listen(port);
   console.log(`StepShare API running on port ${port}`);
 }
-bootstrap();
+void bootstrap();
