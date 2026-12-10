@@ -27,6 +27,7 @@ const EXPECTED_MIGRATIONS = [
   'ConnectRequests1762300800000',
   'ApnsWake1763000000000',
   'UniqueFriendshipPair1764000000000',
+  'ChatTables1765000000000',
 ];
 const BASE_TABLES = ['users', 'connections', 'daily_steps', 'last_unlock'];
 
@@ -36,7 +37,7 @@ async function admin(sql: string) {
   try { await c.query(sql); } finally { await c.end(); }
 }
 
-async function createDatabase() {
+async function createDatabase({ preChat = false } = {}) {
   const url = new URL(ADMIN_URL!);
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
     throw new Error('TEST_DATABASE_URL must be a local server');
@@ -48,7 +49,8 @@ async function createDatabase() {
   const ds = new DataSource({
     type: 'postgres',
     url: url.toString(),
-    entities: base.entities,
+    // preChat: what production's tables were made from, before the ChatTables migration
+    entities: preChat ? base.entities.filter((e: { name: string }) => !e.name.startsWith('Chat')) : base.entities,
     migrations: base.migrations,
   });
   await ds.initialize();
@@ -112,7 +114,7 @@ describe('baseline migration (real PostgreSQL)', { skip }, () => {
 
   test('the four base tables made by migrations match the entities (what production has)', async () => {
     const fromMigrations = await createDatabase();
-    const fromEntities = await createDatabase();
+    const fromEntities = await createDatabase({ preChat: true });
     try {
       await fromMigrations.ds.runMigrations();
       await fromEntities.ds.synchronize();
@@ -138,7 +140,7 @@ describe('baseline migration (real PostgreSQL)', { skip }, () => {
   });
 
   test('on a production-shaped database the baseline changes nothing and keeps the data', async () => {
-    const db = await createDatabase();
+    const db = await createDatabase({ preChat: true });
     try {
       // production: tables made long ago by synchronize, older migrations already recorded
       await db.ds.synchronize();
@@ -160,8 +162,9 @@ describe('baseline migration (real PostgreSQL)', { skip }, () => {
 
       const ran = await db.ds.runMigrations();
 
-      assert.deepEqual(ran.map((m) => m.name), [BASELINE]);
-      assert.deepEqual(await snapshot(db.ds), before);
+      assert.deepEqual(ran.map((m) => m.name), [BASELINE, 'ChatTables1765000000000']);
+      const existing = [...new Set(before.map((line) => line.split(' ')[1].split('.')[0]))];
+      assert.deepEqual(await snapshot(db.ds, existing), before);
       const rows = await db.ds.query(`SELECT email FROM users`);
       assert.deepEqual(rows.map((r: any) => r.email), ['real@example.test']);
     } finally {

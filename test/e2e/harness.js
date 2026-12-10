@@ -80,7 +80,9 @@ async function prepareProductionLikeSchema() {
   const { databaseOptions } = require(path.join(BACKEND, 'dist/database.config'));
   process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = String(PG_PORT);
   process.env.DB_USERNAME = 'postgres'; process.env.DB_PASSWORD = 'postgres'; process.env.DB_NAME = 'consnow_test';
-  const ds = new DataSource({ ...databaseOptions(), synchronize: true, migrations: [] });
+  // Chat tables are left out: production's were not made by synchronize, the migration creates them.
+  const entities = databaseOptions().entities.filter((e) => !e.name.startsWith('Chat'));
+  const ds = new DataSource({ ...databaseOptions(), entities, synchronize: true, migrations: [] });
   await ds.initialize();
   await ds.destroy();
   await db.query('ALTER TABLE users DROP COLUMN IF EXISTS apns_token, DROP COLUMN IF EXISTS apns_env, DROP COLUMN IF EXISTS last_wake_push_at');

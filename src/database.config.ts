@@ -5,6 +5,7 @@ import { DailySteps } from './entities/daily-steps.entity';
 import { LastUnlock } from './entities/last-unlock.entity';
 import { ProfileView } from './entities/profile-view.entity';
 import { ConnectionRequest } from './entities/connection-request.entity';
+import { CHAT_ENTITIES } from './messaging/entities';
 
 /**
  * One DB config for both the app and the migration CLI.
@@ -29,7 +30,7 @@ export function databaseOptions(): DataSourceOptions {
   return {
     type: 'postgres',
     ...connection,
-    entities: [User, Connection, DailySteps, LastUnlock, ProfileView, ConnectionRequest],
+    entities: [User, Connection, DailySteps, LastUnlock, ProfileView, ConnectionRequest, ...CHAT_ENTITIES],
     migrations: [__dirname + '/migrations/*{.ts,.js}'],
     synchronize: process.env.DB_SYNCHRONIZE === 'true',
   };

@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { databaseOptions } from '../database.config';
+import { ApnsWake1763000000000 } from '../migrations/1763000000000-ApnsWake';
+import { UniqueFriendshipPair1764000000000 } from '../migrations/1764000000000-UniqueFriendshipPair';
 import { Connection } from '../entities/connection.entity';
 import { ConnectionRequest } from '../entities/connection-request.entity';
 import { User } from '../entities/user.entity';
@@ -58,8 +60,9 @@ async function createDatabase() {
   const ds = new DataSource({
     type: 'postgres',
     url: url.toString(),
-    entities: base.entities,
-    migrations: base.migrations,
+    // The schema and migrations as they were when UniqueFriendshipPair was written (before chat)
+    entities: base.entities.filter((e: { name: string }) => !e.name.startsWith('Chat')),
+    migrations: [ApnsWake1763000000000, UniqueFriendshipPair1764000000000],
   });
   await ds.initialize();
   await ds.synchronize();
