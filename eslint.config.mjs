@@ -32,6 +32,17 @@ export default tseslint.config(
     },
   },
   {
+    // Stream's library may be imported in exactly one file, so the chat service can be replaced.
+    files: ['src/**/*.ts'],
+    ignores: ['src/messaging/provider/stream-messaging.provider.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: [{ name: 'stream-chat', message: 'Only src/messaging/provider/stream-messaging.provider.ts may import Stream.' }] },
+      ],
+    },
+  },
+  {
     // Test doubles are typed loosely on purpose.
     files: ['src/**/*.spec.ts'],
     rules: { '@typescript-eslint/no-explicit-any': 'off' },

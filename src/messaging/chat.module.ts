@@ -6,13 +6,21 @@ import { Connection } from '../entities/connection.entity';
 import { ChatPolicyService } from './chat-policy.service';
 import { ConversationsService } from './conversations.service';
 import { CHAT_ENTITIES } from './entities';
-import { MessagingModule } from './messaging.module';
+import { MESSAGING_CONFIG, MessagingModule } from './messaging.module';
+import { createMessagingProvider } from './provider/create-provider';
+import { MESSAGING_PROVIDER } from './provider/messaging-provider';
 
 /** Chat's own code. Loaded only when MESSAGING_ENABLED=true (see `messagingModules`). */
 @Module({
   imports: [MessagingModule, TypeOrmModule.forFeature([Connection, ...CHAT_ENTITIES])],
-  providers: [ChatPolicyService, ConversationsService],
-  exports: [ChatPolicyService, ConversationsService],
+  providers: [
+    ChatPolicyService,
+    ConversationsService,
+    // The chat service (Stream), built from the validated settings. Code that needs it asks for
+    // MESSAGING_PROVIDER and never imports Stream itself.
+    { provide: MESSAGING_PROVIDER, inject: [MESSAGING_CONFIG], useFactory: createMessagingProvider },
+  ],
+  exports: [ChatPolicyService, ConversationsService, MESSAGING_PROVIDER],
 })
 export class ChatModule {}
 
