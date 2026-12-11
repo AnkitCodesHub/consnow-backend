@@ -50,6 +50,12 @@ export class FakeMessagingProvider implements MessagingProvider {
     return this.users.get(id);
   }
 
+  /** For tests: the members of a channel, or undefined if the channel does not exist. */
+  channelMembers(channelId: string): string[] | undefined {
+    const members = this.channels.get(channelId);
+    return members ? [...members].sort() : undefined;
+  }
+
   /** For tests: how many users exist. */
   userCount(): number {
     return this.users.size;

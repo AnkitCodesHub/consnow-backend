@@ -7,31 +7,19 @@ import 'reflect-metadata';
 import '../db-tests/test-jwt-secret';
 import { test, describe, before, after, beforeEach } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { Module, ValidationPipe } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { AuthModule } from '../auth/auth.module';
 import { AuthService } from '../auth/auth.service';
 import { createTestDatabase, skipWithoutDatabase as skip } from '../db-tests/test-db';
-import { databaseOptions } from '../database.config';
 import { User } from '../entities/user.entity';
-import { ChatController } from './chat.controller';
-import { ChatRateLimitGuard } from './chat-rate-limit.guard';
-import { ChatTokenService } from './chat-token.service';
-import { CHAT_ENTITIES } from './entities';
 import { ChatProviderUser } from './entities/chat-provider-user.entity';
-import { MessagingConfig, Secret } from './messaging.config';
-import { MESSAGING_CONFIG } from './messaging.module';
 import { FakeMessagingProvider } from './provider/fake-messaging.provider';
-import { MESSAGING_PROVIDER } from './provider/messaging-provider';
-import { UserRateLimiter } from './user-rate-limiter';
+import { startChatApp, TEST_API_KEY, TEST_API_SECRET, TEST_TTL } from './chat-test-app';
 
-const API_KEY = 'test-api-key-public';
-const API_SECRET = 'test-secret-must-never-leak';
-const TTL = 3600;
+const API_KEY = TEST_API_KEY;
+const API_SECRET = TEST_API_SECRET;
+const TTL = TEST_TTL;
 
 describe('POST /chat/token (real HTTP, real PostgreSQL, fake chat provider)', { skip }, () => {
   let db: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -57,34 +45,7 @@ describe('POST /chat/token (real HTTP, real PostgreSQL, fake chat provider)', { 
   // A fresh app, provider and rate limiter for every test, so counts never leak between tests.
   beforeEach(async () => {
     await app?.close();
-    provider = new FakeMessagingProvider();
-    const config: MessagingConfig = {
-      enabled: true,
-      provider: 'stream',
-      stream: { apiKey: API_KEY, apiSecret: new Secret(API_SECRET) },
-      chatTokenTtlSeconds: TTL,
-    };
-    const dbUrl = (ds.options as { url: string }).url;
-    @Module({
-      imports: [
-        TypeOrmModule.forRoot({ ...databaseOptions(), url: dbUrl, entities: [User, ...CHAT_ENTITIES], migrationsRun: false } as never),
-        TypeOrmModule.forFeature([ChatProviderUser]),
-        AuthModule,
-      ],
-      controllers: [ChatController],
-      providers: [
-        ChatTokenService,
-        ChatRateLimitGuard,
-        UserRateLimiter,
-        { provide: MESSAGING_CONFIG, useValue: config },
-        { provide: MESSAGING_PROVIDER, useValue: provider },
-      ],
-    })
-    class TestAppModule {}
-    app = await NestFactory.create<NestExpressApplication>(TestAppModule, { logger: false });
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-    await app.listen(0, '127.0.0.1');
-    base = await app.getUrl();
+    ({ app, base, provider } = await startChatApp(ds));
     auth = app.get(AuthService);
     jwt = app.get(JwtService);
   });
