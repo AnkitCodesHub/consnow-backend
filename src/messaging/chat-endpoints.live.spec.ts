@@ -20,6 +20,7 @@ import { Connection } from '../entities/connection.entity';
 import { ConnectionRequest } from '../entities/connection-request.entity';
 import { User } from '../entities/user.entity';
 import { startChatApp } from './chat-test-app';
+import { MembershipSyncService } from './membership-sync.service';
 import { Secret } from './messaging.config';
 import { StreamMessagingProvider } from './provider/stream-messaging.provider';
 import { createMessagingProvider } from './provider/create-provider';
@@ -105,6 +106,55 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     const asCarol = await streamQuery(tokens[carol.id].token, carol.id, conversation.provider.channelId);
     const carolBody = (await asCarol.json()) as { members?: unknown[]; message?: string };
     console.log(`B8 PROBE: stranger querying a friends' channel on type "messaging" -> HTTP ${asCarol.status}, members seen: ${carolBody.members?.length ?? 'none'}, message: ${carolBody.message ?? '-'}`);
+  });
+
+  test('B7: disconnect cuts both off at Stream, undo gives access and history back', async () => {
+    const auth = app.get(AuthService);
+    const sync = app.get(MembershipSyncService);
+    const reg = async (name: string) => {
+      const r = await auth.register({ name, email: `live7-${name}-${Date.now()}@test.local`, password: 'password123' });
+      created.users.push(r.user.id);
+      return { id: r.user.id, jwt: r.token, code: r.user.connectionCode };
+    };
+    const [alice, bob] = [await reg('Alice'), await reg('Bob')];
+    assert.equal((await post(alice.jwt, '/connections', { connectionCode: bob.code })).status, 201);
+    const tokenOf = async (p: { jwt: string }) => ((await (await post(p.jwt, '/chat/token')).json()) as { token: string }).token;
+    const [aliceToken, bobToken] = [await tokenOf(alice), await tokenOf(bob)];
+    const { provider: ref } = (await (await post(alice.jwt, '/chat/conversations', { peerId: bob.id })).json()) as { provider: { channelId: string } };
+    created.channels.push(ref.channelId);
+    const channelId = ref.channelId;
+    const ok = (status: number) => [200, 201].includes(status);
+    const send = (token: string, userId: string, text: string) =>
+      fetch(`${STREAM}/channels/messaging/${channelId}/message?api_key=${key}&user_id=${userId}`, {
+        method: 'POST',
+        headers: { authorization: token, 'stream-auth-type': 'jwt', 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { text } }),
+      });
+    const read = async (token: string, userId: string) => {
+      const res = await streamQuery(token, userId, channelId);
+      const body = (await res.json()) as { messages?: { text: string }[] };
+      return { status: res.status, texts: (body.messages ?? []).map((m) => m.text) };
+    };
+
+    // Friends: both can write and read.
+    assert.ok(ok((await send(aliceToken, alice.id, 'hello before')).status));
+    assert.deepEqual((await read(bobToken, bob.id)).texts, ['hello before']);
+
+    // Disconnect: both lose access, and cannot send.
+    assert.equal((await post(alice.jwt, `/connections/${bob.id}/disconnect`)).status, 201);
+    await sync.idle();
+    for (const [token, id] of [[aliceToken, alice.id], [bobToken, bob.id]]) {
+      assert.equal((await read(token, id)).status, 403, 'removed member cannot read');
+      assert.ok(!ok((await send(token, id, 'while disconnected')).status), 'removed member cannot send');
+    }
+
+    // Undo: access and the old history are back, and the message sent while disconnected never existed.
+    assert.equal((await post(alice.jwt, `/connections/${bob.id}/undo-disconnect`)).status, 201);
+    await sync.idle();
+    const back = await read(aliceToken, alice.id);
+    assert.ok(ok(back.status));
+    assert.deepEqual(back.texts, ['hello before']);
+    assert.ok(ok((await send(bobToken, bob.id, 'hello after')).status));
   });
 
   test('with the app\'s own default channel type, opening fails until B8 creates it', async () => {

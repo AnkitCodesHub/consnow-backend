@@ -15,6 +15,8 @@ import { ChatPolicyService } from './chat-policy.service';
 import { ChatRateLimitGuard } from './chat-rate-limit.guard';
 import { ChatTokenService } from './chat-token.service';
 import { ConversationsService } from './conversations.service';
+import { ConnectionsModule } from '../connections/connections.module';
+import { MEMBERSHIP_SYNC_OPTIONS, MembershipSyncOptions, MembershipSyncService } from './membership-sync.service';
 import { OpenConversationService } from './open-conversation.service';
 import { MessagingConfig, Secret } from './messaging.config';
 import { MESSAGING_CONFIG } from './messaging.module';
@@ -26,7 +28,14 @@ export const TEST_API_KEY = 'test-api-key-public';
 export const TEST_API_SECRET = 'test-secret-must-never-leak';
 export const TEST_TTL = 3600;
 
-export async function startChatApp<P extends MessagingProvider = FakeMessagingProvider>(ds: DataSource, providerOverride?: P) {
+/** Tests drive the repair sweep and retries themselves, so by default no timers run. */
+export const QUIET_SYNC: MembershipSyncOptions = { sweepIntervalMs: 0, retryDelayMs: 0, sweepOnStart: false };
+
+export async function startChatApp<P extends MessagingProvider = FakeMessagingProvider>(
+  ds: DataSource,
+  providerOverride?: P,
+  syncOptions: MembershipSyncOptions = QUIET_SYNC,
+) {
   const provider = (providerOverride ?? new FakeMessagingProvider()) as P;
   const config: MessagingConfig = {
     enabled: true,
@@ -41,6 +50,7 @@ export async function startChatApp<P extends MessagingProvider = FakeMessagingPr
       TypeOrmModule.forRoot({ ...databaseOptions(), url, migrationsRun: false } as never),
       TypeOrmModule.forFeature(entities as never[]),
       AuthModule,
+      ConnectionsModule,
     ],
     controllers: [ChatController],
     providers: [
@@ -48,6 +58,8 @@ export async function startChatApp<P extends MessagingProvider = FakeMessagingPr
       ChatPolicyService,
       ConversationsService,
       OpenConversationService,
+      MembershipSyncService,
+      { provide: MEMBERSHIP_SYNC_OPTIONS, useValue: syncOptions },
       ChatRateLimitGuard,
       UserRateLimiter,
       { provide: MESSAGING_CONFIG, useValue: config },
