@@ -262,3 +262,11 @@ export class StreamMessagingProvider implements MessagingProvider {
     }
   }
 }
+
+/**
+ * For tests only: does Stream's own library accept this webhook signature? Our own check
+ * (webhook-signature.ts) is compared with it, so the two cannot quietly disagree.
+ */
+export function sdkAcceptsWebhookSignature(body: Buffer, signature: string, secret: string): boolean {
+  return new StreamChat('unused-key', secret).verifyWebhook(body, signature);
+}

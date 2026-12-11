@@ -11,6 +11,8 @@ import { DataSource } from 'typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { databaseOptions } from '../database.config';
 import { ChatController } from './chat.controller';
+import { WebhookInboxService } from './webhook-inbox.service';
+import { WebhooksController } from './webhooks.controller';
 import { ChatPolicyService } from './chat-policy.service';
 import { ChatRateLimitGuard } from './chat-rate-limit.guard';
 import { ChatTokenService } from './chat-token.service';
@@ -52,7 +54,7 @@ export async function startChatApp<P extends MessagingProvider = FakeMessagingPr
       AuthModule,
       ConnectionsModule,
     ],
-    controllers: [ChatController],
+    controllers: [ChatController, WebhooksController],
     providers: [
       ChatTokenService,
       ChatPolicyService,
@@ -61,13 +63,14 @@ export async function startChatApp<P extends MessagingProvider = FakeMessagingPr
       MembershipSyncService,
       { provide: MEMBERSHIP_SYNC_OPTIONS, useValue: syncOptions },
       ChatRateLimitGuard,
+      WebhookInboxService,
       UserRateLimiter,
       { provide: MESSAGING_CONFIG, useValue: config },
       { provide: MESSAGING_PROVIDER, useValue: provider },
     ],
   })
   class TestAppModule {}
-  const app = await NestFactory.create<NestExpressApplication>(TestAppModule, { logger: false });
+  const app = await NestFactory.create<NestExpressApplication>(TestAppModule, { logger: false, rawBody: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   await app.listen(0, '127.0.0.1');
   return { app, base: await app.getUrl(), provider };

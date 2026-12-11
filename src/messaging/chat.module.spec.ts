@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { ChatController } from './chat.controller';
+import { WebhooksController } from './webhooks.controller';
 import { ChatModule, messagingModules } from './chat.module';
 import { MessagingModule } from './messaging.module';
 
@@ -32,8 +33,8 @@ describe('which messaging modules the app loads', () => {
 });
 
 describe('B5: the token endpoint belongs to the chat module only', () => {
-  test('ChatModule owns ChatController, so with the flag off the route does not exist', () => {
-    assert.deepEqual(Reflect.getMetadata('controllers', ChatModule), [ChatController]);
+  test('ChatModule owns the chat and webhook controllers, so with the flag off the route does not exist', () => {
+    assert.deepEqual(Reflect.getMetadata('controllers', ChatModule), [ChatController, WebhooksController]);
     assert.equal(Reflect.getMetadata('controllers', MessagingModule), undefined);
   });
 });
