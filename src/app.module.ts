@@ -8,7 +8,7 @@ import { StepsModule } from './steps/steps.module';
 import { ActivityModule } from './activity/activity.module';
 import { ProfileViewsModule } from './profile-views/profile-views.module';
 import { NotificationsModule } from './notifications/notifications.module';
-import { MessagingModule } from './messaging/messaging.module';
+import { messagingModules } from './messaging/chat.module';
 import { databaseOptions } from './database.config';
 
 @Module({
@@ -32,7 +32,7 @@ import { databaseOptions } from './database.config';
     ActivityModule,        // ← correctly placed in imports array
     ProfileViewsModule,
     NotificationsModule,
-    MessagingModule,       // chat; off unless MESSAGING_ENABLED=true
+    ...messagingModules(), // chat; its code loads only when MESSAGING_ENABLED=true
   ],
   providers: [
     {
