@@ -3,19 +3,27 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Connection } from '../entities/connection.entity';
+import { ChatController } from './chat.controller';
 import { ChatPolicyService } from './chat-policy.service';
+import { ChatRateLimitGuard } from './chat-rate-limit.guard';
+import { ChatTokenService } from './chat-token.service';
 import { ConversationsService } from './conversations.service';
 import { CHAT_ENTITIES } from './entities';
 import { MESSAGING_CONFIG, MessagingModule } from './messaging.module';
 import { createMessagingProvider } from './provider/create-provider';
 import { MESSAGING_PROVIDER } from './provider/messaging-provider';
+import { UserRateLimiter } from './user-rate-limiter';
 
 /** Chat's own code. Loaded only when MESSAGING_ENABLED=true (see `messagingModules`). */
 @Module({
   imports: [MessagingModule, TypeOrmModule.forFeature([Connection, ...CHAT_ENTITIES])],
+  controllers: [ChatController],
   providers: [
     ChatPolicyService,
     ConversationsService,
+    ChatTokenService,
+    ChatRateLimitGuard,
+    UserRateLimiter,
     // The chat service (Stream), built from the validated settings. Code that needs it asks for
     // MESSAGING_PROVIDER and never imports Stream itself.
     { provide: MESSAGING_PROVIDER, inject: [MESSAGING_CONFIG], useFactory: createMessagingProvider },

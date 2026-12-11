@@ -45,6 +45,16 @@ export class FakeMessagingProvider implements MessagingProvider {
     this.delayMs = ms;
   }
 
+  /** For tests: the name this user has at the provider, or undefined if the user does not exist. */
+  userName(id: string): string | undefined {
+    return this.users.get(id);
+  }
+
+  /** For tests: how many users exist. */
+  userCount(): number {
+    return this.users.size;
+  }
+
   // ── The provider contract ───────────────────────────────────────────────
 
   async upsertUser(user: ChatUser): Promise<void> {
