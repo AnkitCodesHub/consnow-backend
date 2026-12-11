@@ -4,9 +4,8 @@
  *   STREAM_LIVE_TESTS=consnow-dev, STREAM_API_KEY, STREAM_API_SECRET, TEST_DATABASE_URL
  * otherwise it is skipped and must be reported as "not run". Never aim it at production.
  *
- * Uses Stream's built-in "messaging" channel type, because our own type "consnow_dm" is only
- * created in step B8. The last test is a probe for B8: it RECORDS what a stranger can do, it
- * does not assert. Every user and channel created here is deleted at the end.
+ * Uses our own channel type "consnow_dm" (created by `npm run chat:channel-type -- --apply`, step B8).
+ * Every user and channel created here is deleted at the end.
  */
 import 'reflect-metadata';
 import '../db-tests/test-jwt-secret';
@@ -23,7 +22,6 @@ import { startChatApp } from './chat-test-app';
 import { MembershipSyncService } from './membership-sync.service';
 import { Secret } from './messaging.config';
 import { StreamMessagingProvider } from './provider/stream-messaging.provider';
-import { createMessagingProvider } from './provider/create-provider';
 
 const key = process.env.STREAM_API_KEY;
 const secret = process.env.STREAM_API_SECRET;
@@ -43,7 +41,7 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     db = await createTestDatabase();
     ds = db.ds;
     await ds.runMigrations();
-    provider = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!), channelType: 'messaging' });
+    provider = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!) });
     ({ app, base } = await startChatApp(ds, provider));
   });
   after(async () => {
@@ -61,7 +59,7 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     });
   /** What Stream itself says about a channel when asked with a user's own token. */
   const streamQuery = (token: string, userId: string, channelId: string) =>
-    fetch(`${STREAM}/channels/messaging/${channelId}/query?api_key=${key}&user_id=${userId}`, {
+    fetch(`${STREAM}/channels/consnow_dm/${channelId}/query?api_key=${key}&user_id=${userId}`, {
       method: 'POST',
       headers: { authorization: token, 'stream-auth-type': 'jwt', 'content-type': 'application/json' },
       body: JSON.stringify({ state: true }),
@@ -102,10 +100,6 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     const damaged = tokens[alice.id].token.slice(0, -3) + 'abc';
     assert.ok(![200, 201].includes((await streamQuery(damaged, alice.id, conversation.provider.channelId)).status));
 
-    // B8 probe (records, does not assert): can a non-member read this channel on the built-in type?
-    const asCarol = await streamQuery(tokens[carol.id].token, carol.id, conversation.provider.channelId);
-    const carolBody = (await asCarol.json()) as { members?: unknown[]; message?: string };
-    console.log(`B8 PROBE: stranger querying a friends' channel on type "messaging" -> HTTP ${asCarol.status}, members seen: ${carolBody.members?.length ?? 'none'}, message: ${carolBody.message ?? '-'}`);
   });
 
   test('B7: disconnect cuts both off at Stream, undo gives access and history back', async () => {
@@ -125,7 +119,7 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     const channelId = ref.channelId;
     const ok = (status: number) => [200, 201].includes(status);
     const send = (token: string, userId: string, text: string) =>
-      fetch(`${STREAM}/channels/messaging/${channelId}/message?api_key=${key}&user_id=${userId}`, {
+      fetch(`${STREAM}/channels/consnow_dm/${channelId}/message?api_key=${key}&user_id=${userId}`, {
         method: 'POST',
         headers: { authorization: token, 'stream-auth-type': 'jwt', 'content-type': 'application/json' },
         body: JSON.stringify({ message: { text } }),
@@ -155,16 +149,5 @@ describe('B5 and B6 endpoints against real Stream (consnow-dev)', { skip }, () =
     assert.ok(ok(back.status));
     assert.deepEqual(back.texts, ['hello before']);
     assert.ok(ok((await send(bobToken, bob.id, 'hello after')).status));
-  });
-
-  test('with the app\'s own default channel type, opening fails until B8 creates it', async () => {
-    const real = createMessagingProvider({
-      enabled: true,
-      provider: 'stream',
-      stream: { apiKey: key!, apiSecret: new Secret(secret!) },
-      chatTokenTtlSeconds: 3600,
-    });
-    const error = await real.ensureChannel({ channelId: `live-b8-${Date.now()}`, memberIds: [], createdBy: 'consnow-system' }).catch((e) => e);
-    console.log(`DEFAULT TYPE PROBE: ensureChannel on "consnow_dm" ->`, error instanceof Error ? error.message : 'worked');
   });
 });

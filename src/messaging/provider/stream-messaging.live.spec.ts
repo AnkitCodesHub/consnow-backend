@@ -22,9 +22,9 @@ const enabled = process.env.STREAM_LIVE_TESTS === 'consnow-dev' && !!key && !!se
 const skip = enabled ? false : 'set STREAM_LIVE_TESTS=consnow-dev and the development keys to run';
 
 if (enabled) {
-  // The final channel type "consnow_dm" is created in step B8; until then the built-in one is used.
+  // Uses our channel type "consnow_dm" (create it first: npm run chat:channel-type -- --apply).
   runProviderContract('Stream (live)', async () => ({
-    provider: new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!), channelType: 'messaging' }),
+    provider: new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!) }),
   }));
 } else {
   describe('Stream (live): provider contract', { skip }, () => test('contract', () => undefined));
@@ -32,13 +32,13 @@ if (enabled) {
 
 describe('Stream (live): failures', { skip }, () => {
   test('a wrong secret is refused, not retried', async () => {
-    const p = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret('wrong-secret-value'), channelType: 'messaging' });
+    const p = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret('wrong-secret-value') });
     const error = await p.upsertUser({ id: 'live-wrong-secret', name: 'X' }).catch((e) => e);
     assert.ok(error instanceof ProviderError && error.kind === 'rejected');
   });
 
   test('a one second token is accepted by Stream, then refused after it expires', { timeout: 30_000 }, async () => {
-    const p = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!), channelType: 'messaging' });
+    const p = new StreamMessagingProvider({ apiKey: key!, apiSecret: new Secret(secret!) });
     const id = `live-token-${Date.now()}`;
     await p.upsertUser({ id, name: 'Token Test' });
     try {

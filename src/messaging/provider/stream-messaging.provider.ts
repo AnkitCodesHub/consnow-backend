@@ -11,6 +11,7 @@
  */
 import { StreamChat } from 'stream-chat';
 import { Secret } from '../messaging.config';
+import { ChannelTypeState, CONSNOW_DM_TYPE_NAME, consnowDmDefinition, diffChannelType } from './channel-type';
 import {
   assertValidId,
   assertValidName,
@@ -41,6 +42,9 @@ export interface StreamClientLike {
     params?: { hard_delete?: boolean; mark_messages_deleted?: boolean; delete_conversation_channels?: boolean },
   ): Promise<unknown>;
   channel(type: string, id: string, data?: { members?: string[]; created_by_id?: string }): StreamChannelLike;
+  getChannelType(name: string): Promise<ChannelTypeState>;
+  createChannelType(data: Record<string, unknown>): Promise<unknown>;
+  updateChannelType(name: string, data: Record<string, unknown>): Promise<unknown>;
 }
 
 export interface StreamProviderOptions {
@@ -177,6 +181,42 @@ export class StreamMessagingProvider implements MessagingProvider {
         this.client.deleteUser(userId, { hard_delete: true, mark_messages_deleted: true, delete_conversation_channels: true }),
       ),
     );
+  }
+
+  /**
+   * Creates the channel type (or brings it back to the wanted rules) and says what it did.
+   * Safe to run again: when nothing differs it writes nothing.
+   */
+  async ensureChannelType(): Promise<'created' | 'updated' | 'unchanged'> {
+    const current = await this.readChannelType();
+    if (current && diffChannelType(current).length === 0) return 'unchanged';
+
+    if (!current) {
+      await this.call(() => this.client.createChannelType({ name: CONSNOW_DM_TYPE_NAME, ...consnowDmDefinition() }));
+      // Stream gives a new type some defaults of its own (the /giphy command, for example),
+      // so look again and repair whatever is left over.
+      const created = await this.readChannelType();
+      if (created && diffChannelType(created).length === 0) return 'created';
+    }
+    await this.call(() => this.client.updateChannelType(CONSNOW_DM_TYPE_NAME, consnowDmDefinition()));
+    return current ? 'updated' : 'created';
+  }
+
+  /** Lists how the channel type at Stream differs from the rules. Changes nothing. */
+  async checkChannelType(): Promise<string[]> {
+    const current = await this.readChannelType();
+    if (!current) return [`channel type "${CONSNOW_DM_TYPE_NAME}" does not exist at Stream (missing)`];
+    return diffChannelType(current);
+  }
+
+  /** The channel type as Stream has it, or null when it does not exist yet. */
+  private async readChannelType(): Promise<ChannelTypeState | null> {
+    try {
+      return await this.call(() => this.client.getChannelType(CONSNOW_DM_TYPE_NAME));
+    } catch (error) {
+      if (error instanceof ProviderError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────
