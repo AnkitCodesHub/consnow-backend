@@ -19,15 +19,15 @@ import { OpenConversationService } from './open-conversation.service';
 import { MessagingConfig, Secret } from './messaging.config';
 import { MESSAGING_CONFIG } from './messaging.module';
 import { FakeMessagingProvider } from './provider/fake-messaging.provider';
-import { MESSAGING_PROVIDER } from './provider/messaging-provider';
+import { MESSAGING_PROVIDER, MessagingProvider } from './provider/messaging-provider';
 import { UserRateLimiter } from './user-rate-limiter';
 
 export const TEST_API_KEY = 'test-api-key-public';
 export const TEST_API_SECRET = 'test-secret-must-never-leak';
 export const TEST_TTL = 3600;
 
-export async function startChatApp(ds: DataSource) {
-  const provider = new FakeMessagingProvider();
+export async function startChatApp<P extends MessagingProvider = FakeMessagingProvider>(ds: DataSource, providerOverride?: P) {
+  const provider = (providerOverride ?? new FakeMessagingProvider()) as P;
   const config: MessagingConfig = {
     enabled: true,
     provider: 'stream',
