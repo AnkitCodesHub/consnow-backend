@@ -1,8 +1,9 @@
-import { BadRequestException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { ChatWebhookEvent } from './entities/chat-webhook-event.entity';
+import { InboxProcessorService } from './inbox-processor.service';
 import { MessagingConfig } from './messaging.config';
 import { MESSAGING_CONFIG } from './messaging.module';
 import { isValidSignature, unpackBody } from './webhook-signature';
@@ -33,6 +34,8 @@ export class WebhookInboxService {
   constructor(
     @InjectRepository(ChatWebhookEvent) private readonly inbox: Repository<ChatWebhookEvent>,
     @Inject(MESSAGING_CONFIG) private readonly config: MessagingConfig,
+    // The mirror is told when something arrived. The webhook never waits for it and never fails because of it.
+    @Optional() private readonly processor?: InboxProcessorService,
   ) {}
 
   /** Throws 401 for a bad signature or key, 400 for an unusable body. Returns normally when the event is stored or ignored. */
@@ -69,6 +72,7 @@ export class WebhookInboxService {
       .values({ provider: 'stream', eventId, eventType: type, payload: body.toString('utf8') })
       .orIgnore() // a repeat of the same event does nothing
       .execute();
+    this.processor?.notifyReceived();
   }
 }
 

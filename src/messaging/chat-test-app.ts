@@ -18,6 +18,7 @@ import { ChatRateLimitGuard } from './chat-rate-limit.guard';
 import { ChatTokenService } from './chat-token.service';
 import { ConversationsService } from './conversations.service';
 import { ConnectionsModule } from '../connections/connections.module';
+import { INBOX_PROCESSOR_OPTIONS, InboxProcessorOptions, InboxProcessorService } from './inbox-processor.service';
 import { MEMBERSHIP_SYNC_OPTIONS, MembershipSyncOptions, MembershipSyncService } from './membership-sync.service';
 import { OpenConversationService } from './open-conversation.service';
 import { MessagingConfig, Secret } from './messaging.config';
@@ -33,10 +34,14 @@ export const TEST_TTL = 3600;
 /** Tests drive the repair sweep and retries themselves, so by default no timers run. */
 export const QUIET_SYNC: MembershipSyncOptions = { sweepIntervalMs: 0, retryDelayMs: 0, sweepOnStart: false };
 
+/** Tests drive the inbox processor themselves, so by default it has no timer and no quick start. */
+export const QUIET_INBOX: InboxProcessorOptions = { intervalMs: 0, retryBaseMs: 0, kickOnReceive: false };
+
 export async function startChatApp<P extends MessagingProvider = FakeMessagingProvider>(
   ds: DataSource,
   providerOverride?: P,
   syncOptions: MembershipSyncOptions = QUIET_SYNC,
+  inboxOptions: InboxProcessorOptions = QUIET_INBOX,
 ) {
   const provider = (providerOverride ?? new FakeMessagingProvider()) as P;
   const config: MessagingConfig = {
@@ -64,6 +69,8 @@ export async function startChatApp<P extends MessagingProvider = FakeMessagingPr
       { provide: MEMBERSHIP_SYNC_OPTIONS, useValue: syncOptions },
       ChatRateLimitGuard,
       WebhookInboxService,
+      InboxProcessorService,
+      { provide: INBOX_PROCESSOR_OPTIONS, useValue: inboxOptions },
       UserRateLimiter,
       { provide: MESSAGING_CONFIG, useValue: config },
       { provide: MESSAGING_PROVIDER, useValue: provider },
